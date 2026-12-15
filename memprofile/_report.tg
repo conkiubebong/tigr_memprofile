@@ -50,6 +50,89 @@ def render_report(deltas: list[SiteDelta], top: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _json_escape(s: str) -> str:
+    """The JSON text of `s`: `"` and `\\` and the ASCII control characters are escaped
+    (`\\n \\r \\t`, else `\\u00xx`); every other character is kept as-is. Labels are free text
+    from the TMPROF file (see `docs/file-format.md`) and are never assumed to already be valid
+    JSON, so every row goes through this before being embedded in `render_report_json`."""
+    hex_digits: str = "0123456789abcdef"
+    out: str = "\""
+    i: int = 0
+    while i < len(s):
+        ch: str = s[i]
+        c: int = ord(ch)
+        if ch == "\"":
+            out = out + "\\\""
+        elif ch == "\\":
+            out = out + "\\\\"
+        elif c == 10:
+            out = out + "\\n"
+        elif c == 13:
+            out = out + "\\r"
+        elif c == 9:
+            out = out + "\\t"
+        elif c < 32:
+            out = out + "\\u00" + hex_digits[c // 16] + hex_digits[c % 16]
+        else:
+            out = out + ch
+        i += 1
+    return out + "\""
+
+
+def render_report_json(deltas: list[SiteDelta], top: int) -> str:
+    """The same rows as `render_report`, as a JSON array of objects - one per site, keys
+    `site_id`, `delta_bytes`, `delta_count`, `live_bytes`, `label`, `is_new` - for machine
+    consumption (CI integration). `top` caps the row count the same way as `render_report`
+    (`0` or negative means no limit); unlike `render_report` there is no trailing
+    "N more site(s)" line, since that is not part of the data."""
+    limit: int = len(deltas)
+    if top > 0 and top < limit:
+        limit = top
+    parts: list[str] = []
+    i: int = 0
+    while i < limit:
+        d: SiteDelta = deltas[i]
+        is_new_text: str = "false"
+        if d.is_new:
+            is_new_text = "true"
+        obj: str = (
+            "{\"site_id\":" + str(d.site_id)
+            + ",\"delta_bytes\":" + str(delta_bytes(d))
+            + ",\"delta_count\":" + str(delta_count(d))
+            + ",\"live_bytes\":" + str(d.after_live_bytes)
+            + ",\"label\":" + _json_escape(d.label)
+            + ",\"is_new\":" + is_new_text
+            + "}"
+        )
+        parts.append(obj)
+        i += 1
+    return "[" + ",".join(parts) + "]"
+
+
+def render_summary_json(deltas: list[SiteDelta]) -> str:
+    """The same totals as `render_summary`, as a single JSON object: keys `sites`, `grown`,
+    `shrank`, `unchanged`, `net_bytes`."""
+    grown: int = 0
+    shrank: int = 0
+    flat: int = 0
+    total: int = 0
+    i: int = 0
+    while i < len(deltas):
+        db: int = delta_bytes(deltas[i])
+        total += db
+        if db > 0:
+            grown += 1
+        elif db < 0:
+            shrank += 1
+        else:
+            flat += 1
+        i += 1
+    return (
+        "{\"sites\":" + str(len(deltas)) + ",\"grown\":" + str(grown) + ",\"shrank\":" + str(shrank)
+        + ",\"unchanged\":" + str(flat) + ",\"net_bytes\":" + str(total) + "}"
+    )
+
+
 def render_summary(deltas: list[SiteDelta]) -> str:
     """One line: how many sites grew, shrank or stayed flat, and the total byte delta."""
     grown: int = 0

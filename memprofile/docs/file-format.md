@@ -39,6 +39,21 @@ counters — rather than only the subtraction — lets a diff between two snapsh
 alloc/free *churn* (`allocs`/`frees` both large but canceling out) separately from a true leak
 (`bytes` growing with `bytes_freed` flat). Same reasoning as `heaptrack`/UMDH-style tools.
 
+## The `captured` timestamp, and growth rate
+
+The `# captured: ...` comment is free text (see `docs/diffing.md` for the byte-delta vs.
+growth-rate distinction it enables): `parse_captured_epoch_seconds` (used internally by
+`diff_elapsed_seconds`) recognizes exactly two shapes, and returns `-1` ("unknown") for
+anything else, including an empty/missing value:
+
+- a bare decimal integer: epoch seconds (UTC), the exporter's own clock;
+- the ISO-8601 UTC shape shown in the example above, `YYYY-MM-DDTHH:MM:SSZ` (always `Z`, always
+  this exact field width — no fractional seconds, no `+HH:MM` offset).
+
+A `captured` value in any other shape is accepted by the file parser (it is only ever a free
+comment as far as `parse_text` is concerned) but makes `diff_elapsed_seconds` report "unknown",
+same as a missing `captured` line.
+
 ## Parsing is forgiving
 
 `parse_text`/`read_file` return a `SnapshotResult` with `ok` and `errors`. A single malformed

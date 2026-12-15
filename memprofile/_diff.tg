@@ -2,6 +2,7 @@
 
 from ._record import Site, site_live_bytes, site_live_count
 from ._file import Snapshot
+from ._time import parse_captured_epoch_seconds
 
 
 class SiteDelta:
@@ -121,5 +122,74 @@ def leak_suspects(deltas: list[SiteDelta]) -> list[SiteDelta]:
     while i < len(deltas):
         if delta_bytes(deltas[i]) > 0:
             grown.append(deltas[i])
+        i += 1
+    return rank_by_growth(grown)
+
+
+def diff_elapsed_seconds(before: Snapshot, after: Snapshot) -> int:
+    """Seconds between `before.captured_at` and `after.captured_at`, or `-1` when either
+    timestamp is missing/unparseable, or when `after` is not later than `before` (a clock that
+    went backwards, or two snapshots captured by hand with no real timestamps at all - see
+    `docs/file-format.md`). `-1` means "no rate available"; callers must not treat it as `0`."""
+    b: int = parse_captured_epoch_seconds(before.captured_at)
+    a: int = parse_captured_epoch_seconds(after.captured_at)
+    if b < 0 or a < 0 or a <= b:
+        return -1
+    return a - b
+
+
+def delta_bytes_per_sec(d: SiteDelta, elapsed_seconds: int) -> float:
+    """`delta_bytes(d)` divided by `elapsed_seconds`, as a growth RATE instead of a one-shot
+    amount - this is what tells a slow, real leak (small delta, but nonzero over a long window)
+    apart from a big one-time allocation (large delta, but the program just started up). `0.0`
+    when `elapsed_seconds <= 0` (unknown or non-positive window): the caller already decided,
+    via `diff_elapsed_seconds`, whether a rate is meaningful at all."""
+    if elapsed_seconds <= 0:
+        return 0.0
+    return float(delta_bytes(d)) / float(elapsed_seconds)
+
+
+def rank_by_growth_rate(deltas: list[SiteDelta], elapsed_seconds: int) -> list[SiteDelta]:
+    """`deltas` sorted by `delta_bytes_per_sec` descending (same stable insertion sort as
+    `rank_by_growth`). When `elapsed_seconds <= 0` every rate is `0.0` and the original relative
+    order is kept - use `rank_by_growth` instead when there is no usable timing information."""
+    out: list[SiteDelta] = []
+    i: int = 0
+    while i < len(deltas):
+        out.append(deltas[i])
+        i += 1
+    j: int = 1
+    while j < len(out):
+        item: SiteDelta = out[j]
+        key: float = delta_bytes_per_sec(item, elapsed_seconds)
+        k: int = j
+        while k > 0 and delta_bytes_per_sec(out[k - 1], elapsed_seconds) < key:
+            out[k] = out[k - 1]
+            k -= 1
+        out[k] = item
+        j += 1
+    return out
+
+
+def leak_suspects_above(
+    deltas: list[SiteDelta], threshold_bytes: int, threshold_rate: float, elapsed_seconds: int,
+) -> list[SiteDelta]:
+    """`leak_suspects`, further filtered to reduce noise: only sites whose `delta_bytes` is
+    strictly greater than `threshold_bytes`, AND - when `elapsed_seconds > 0` (a rate is known) -
+    whose `delta_bytes_per_sec` is at least `threshold_rate`. Pass `threshold_bytes = 0` and
+    `threshold_rate = 0.0` to get the same rows as `leak_suspects`. When `elapsed_seconds <= 0`
+    the rate condition is skipped entirely (there is nothing to compare `threshold_rate`
+    against), so only `threshold_bytes` filters in that case. Ranked worst-first by
+    `delta_bytes`, like `leak_suspects`."""
+    grown: list[SiteDelta] = []
+    i: int = 0
+    while i < len(deltas):
+        d: SiteDelta = deltas[i]
+        db: int = delta_bytes(d)
+        if db > threshold_bytes:
+            if elapsed_seconds > 0 and delta_bytes_per_sec(d, elapsed_seconds) < threshold_rate:
+                i += 1
+                continue
+            grown.append(d)
         i += 1
     return rank_by_growth(grown)

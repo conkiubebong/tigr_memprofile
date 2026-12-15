@@ -122,6 +122,142 @@ t.check("report mentions the worst site's label", report.find("cache_put") >= 0)
 summary: str = mp.render_summary(deltas)
 t.check("summary mentions site count", summary.startswith("4 site(s):"))
 
+# --- edge case: empty snapshot (no SITE lines at all) --------------------
+empty_text: str = "TMPROF 1\n# program: nothing.tg\n"
+empty_result: SnapshotResult = mp.parse_text(empty_text)
+t.check("empty snapshot parses ok", empty_result.ok)
+t.eq_int("empty snapshot has no sites", len(empty_result.snapshot.sites), 0)
+empty_deltas: list[SiteDelta] = mp.diff(empty_result.snapshot, empty_result.snapshot)
+t.eq_int("diffing two empty snapshots gives no deltas", len(empty_deltas), 0)
+t.eq_str("summary of no deltas", mp.render_summary(empty_deltas), "0 site(s): 0 grew, 0 shrank, 0 unchanged, net 0 byte(s)")
+
+# --- edge case: single-site snapshot --------------------------------------
+single: Snapshot = fake_snapshot("one.tg", [[7, 1, 0, 64, 0]], ["only_site(): Thing(...)"])
+t.eq_int("single-site snapshot has one site", len(single.sites), 1)
+single_deltas: list[SiteDelta] = mp.diff(Snapshot(), single)
+t.eq_int("single site against an empty before is new", len(single_deltas), 1)
+t.check("single new site is flagged is_new", single_deltas[0].is_new)
+
+# --- edge case: a site disappears entirely between snapshots -------------
+had_site: Snapshot = fake_snapshot("x.tg", [[1, 5, 0, 500, 0], [2, 3, 3, 300, 300]], ["a()", "b()"])
+lost_site: Snapshot = fake_snapshot("x.tg", [[2, 3, 3, 300, 300]], ["b()"])
+disappear_deltas: list[SiteDelta] = mp.diff(had_site, lost_site)
+t.eq_int("disappearing site still produces a delta row", len(disappear_deltas), 2)
+gone: SiteDelta = disappear_deltas[0]
+t.eq_int("disappeared site id kept", gone.site_id, 1)
+t.eq_int("disappeared site's after_live_bytes is 0 (freed/gone)", gone.after_live_bytes, 0)
+t.eq_int("disappeared site reads as fully shrunk, not a leak", mp.delta_bytes(gone), -500)
+t.eq_int("disappeared site is not a leak suspect", len(mp.leak_suspects(disappear_deltas)), 0)
+
+# --- edge case: zero allocs but nonzero bytes (format allows it; the
+# counters are whatever the exporter wrote, this module does not validate
+# internal consistency - see docs/file-format.md) ------------------------
+odd_text: str = "TMPROF 1\nSITE 9 0 0 4096 0 preloaded(): Buffer(...)\n"
+odd_result: SnapshotResult = mp.parse_text(odd_text)
+t.check("zero-allocs-nonzero-bytes site parses ok", odd_result.ok)
+t.eq_int("zero-allocs-nonzero-bytes site accepted as one row", len(odd_result.snapshot.sites), 1)
+t.eq_int("its live bytes is still just bytes - bytes_freed", mp.site_live_bytes(odd_result.snapshot.sites[0]), 4096)
+
+# --- edge case: malformed/corrupt TMPROF input errors cleanly, no crash --
+corrupt1: SnapshotResult = mp.parse_text("")
+t.check("completely empty input is rejected cleanly", not corrupt1.ok)
+t.check("completely empty input reports an error", len(corrupt1.errors) > 0)
+
+corrupt2: SnapshotResult = mp.parse_text("TMPROF 2\nSITE 1 1 1 1 1 x\n")
+t.check("unsupported version is rejected cleanly", not corrupt2.ok)
+
+corrupt3: SnapshotResult = mp.parse_text("TMPROF 1\nSITE\n")
+t.check("truncated SITE line parses ok overall (reported, not fatal)", corrupt3.ok)
+t.eq_int("truncated SITE line produces no site", len(corrupt3.snapshot.sites), 0)
+t.check("truncated SITE line reports an error", len(corrupt3.errors) > 0)
+
+missing: SnapshotResult = mp.read_file("tests/_does_not_exist.tmprof")
+t.check("reading a missing file is reported cleanly", not missing.ok)
+
+# --- feature: captured_at timestamp parsing -------------------------------
+t.eq_int("epoch-seconds captured_at parses directly", mp.parse_captured_epoch_seconds("1000"), 1000)
+t.eq_int("ISO-8601 UTC captured_at parses", mp.parse_captured_epoch_seconds("2026-12-15T10:00:00Z"), 1797328800)
+t.eq_int("unparseable captured_at is -1 (unknown)", mp.parse_captured_epoch_seconds("not a date"), -1)
+t.eq_int("missing captured_at is -1 (unknown)", mp.parse_captured_epoch_seconds(""), -1)
+
+# --- feature: growth RATE ranking and threshold filtering -----------------
+# Within one diff, every site shares the same elapsed_seconds, so dividing by it is dividing
+# every delta_bytes by the same positive constant: rank_by_growth_rate therefore always agrees
+# with rank_by_growth on the order *within one diff*. Rate only earns its keep when comparing
+# *across* diffs taken over different windows - see below.
+rate_before: Snapshot = fake_snapshot(
+    "rate.tg",
+    [[1, 1, 0, 1000000, 0], [2, 1, 0, 100, 0]],
+    ["startup_once(): Big(...)", "slow_leak(): Node(...)"],
+)
+rate_before.captured_at = "1000"
+rate_after: Snapshot = fake_snapshot(
+    "rate.tg",
+    [[1, 1, 0, 1005000, 0], [2, 2, 0, 1100, 0]],
+    ["startup_once(): Big(...)", "slow_leak(): Node(...)"],
+)
+rate_after.captured_at = "1100"
+rate_deltas: list[SiteDelta] = mp.diff(rate_before, rate_after)
+elapsed: int = mp.diff_elapsed_seconds(rate_before, rate_after)
+t.eq_int("diff_elapsed_seconds reads the two captured_at fields", elapsed, 100)
+
+rate_ranked: list[SiteDelta] = mp.rank_by_growth_rate(rate_deltas, elapsed)
+t.eq_int("rank_by_growth_rate agrees with rank_by_growth within one diff", rate_ranked[0].site_id, mp.rank_by_growth(rate_deltas)[0].site_id)
+t.check("site 2's rate is about 10 bytes/sec", mp.delta_bytes_per_sec(rate_deltas[1], elapsed) > 9.9 and mp.delta_bytes_per_sec(rate_deltas[1], elapsed) < 10.1)
+
+no_elapsed: Snapshot = fake_snapshot("rate2.tg", [[1, 1, 0, 10, 0]], ["x()"])
+no_elapsed2: Snapshot = fake_snapshot("rate2.tg", [[1, 2, 0, 20, 0]], ["x()"])
+t.eq_int("no captured_at on either snapshot: elapsed is unknown (-1)", mp.diff_elapsed_seconds(no_elapsed, no_elapsed2), -1)
+t.check("delta_bytes_per_sec with unknown elapsed_seconds is 0.0, not a guess", mp.delta_bytes_per_sec(rate_deltas[0], -1) == 0.0)
+
+threshold_suspects: list[SiteDelta] = mp.leak_suspects_above(rate_deltas, 0, 0.0, elapsed)
+t.eq_int("leak_suspects_above with zero thresholds matches leak_suspects", len(threshold_suspects), len(mp.leak_suspects(rate_deltas)))
+
+strict_filtered: list[SiteDelta] = mp.leak_suspects_above(rate_deltas, 500, 20.0, elapsed)
+t.eq_int("a high threshold_rate drops the small slow leak, keeps the big one-time site", len(strict_filtered), 1)
+t.eq_int("the surviving suspect is the big one-time allocation", strict_filtered[0].site_id, 1)
+
+# The actual payoff: comparing the RATE across two diffs taken over different windows. A short
+# CI run catches a small but steady leak; a much longer run's one-time startup allocation dwarfs
+# it in absolute bytes, but is far less suspicious once diluted by how long it took.
+leak_before: Snapshot = fake_snapshot("leakcheck.tg", [[1, 1, 0, 0, 0]], ["steady_leak(): Node(...)"])
+leak_before.captured_at = "0"
+leak_after: Snapshot = fake_snapshot("leakcheck.tg", [[1, 11, 0, 1000, 0]], ["steady_leak(): Node(...)"])
+leak_after.captured_at = "100"
+leak_elapsed: int = mp.diff_elapsed_seconds(leak_before, leak_after)
+leak_rate: float = mp.delta_bytes_per_sec(mp.diff(leak_before, leak_after)[0], leak_elapsed)
+
+burst_before: Snapshot = fake_snapshot("burstcheck.tg", [[1, 1, 0, 0, 0]], ["big_one_time_load(): Asset(...)"])
+burst_before.captured_at = "0"
+burst_after: Snapshot = fake_snapshot("burstcheck.tg", [[1, 2, 0, 50000, 0]], ["big_one_time_load(): Asset(...)"])
+burst_after.captured_at = "100000"
+burst_elapsed: int = mp.diff_elapsed_seconds(burst_before, burst_after)
+burst_rate: float = mp.delta_bytes_per_sec(mp.diff(burst_before, burst_after)[0], burst_elapsed)
+
+t.check(
+    "by absolute bytes the one-time burst (50000) dwarfs the steady leak (1000)",
+    50000 > 1000,
+)
+t.check(
+    "but by growth rate the steady leak (10 B/s) is far more suspicious than the diluted burst (0.5 B/s)",
+    leak_rate > burst_rate,
+)
+
+# --- feature: JSON report/summary rendering -------------------------------
+json_report: str = mp.render_report_json(mp.rank_by_growth(deltas), 10)
+t.check("json report starts with an array", json_report.startswith("["))
+t.check("json report ends with an array", json_report.endswith("]"))
+t.check("json report mentions the worst site's label", json_report.find("cache_put") >= 0)
+t.check("json report has a site_id key", json_report.find("\"site_id\":2") >= 0)
+t.check("json report has a delta_bytes key", json_report.find("\"delta_bytes\":4500") >= 0)
+t.check("json report flags the new site", json_report.find("\"is_new\":true") >= 0)
+
+json_summary: str = mp.render_summary_json(deltas)
+t.eq_str("json summary of the 4-site diff", json_summary, "{\"sites\":4,\"grown\":2,\"shrank\":0,\"unchanged\":2,\"net_bytes\":4800}")
+
+empty_json: str = mp.render_report_json([], 10)
+t.eq_str("json report of no deltas is an empty array", empty_json, "[]")
+
 print(str(t.passed) + " passed, " + str(t.failed) + " failed")
 if t.failed > 0:
     sys.exit(1)

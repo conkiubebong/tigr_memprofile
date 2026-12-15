@@ -9,5 +9,9 @@ the file format spec.
 
 from ._record import Site, site_live_count, site_live_bytes
 from ._file import FORMAT_VERSION, Snapshot, SnapshotResult, parse_text, format_text, read_file, write_file
-from ._diff import SiteDelta, delta_bytes, delta_count, diff, rank_by_growth, leak_suspects
-from ._report import render_report, render_summary
+from ._time import parse_captured_epoch_seconds
+from ._diff import (
+    SiteDelta, delta_bytes, delta_count, diff, rank_by_growth, leak_suspects,
+    diff_elapsed_seconds, delta_bytes_per_sec, rank_by_growth_rate, leak_suspects_above,
+)
+from ._report import render_report, render_summary, render_report_json, render_summary_json

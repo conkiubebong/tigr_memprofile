@@ -1,0 +1,86 @@
+"""Parsing a TMPROF snapshot's `captured_at` timestamp into epoch seconds, so `diff_elapsed_seconds`
+can turn a byte delta into a growth RATE (bytes/second) instead of only an absolute amount.
+
+Two shapes are recognized:
+- a bare decimal integer: epoch seconds, the exporter's own choice of clock;
+- the ISO-8601 UTC shape `YYYY-MM-DDTHH:MM:SSZ`, the one used in this module's own docs and
+  examples (see `docs/file-format.md`).
+
+Anything else - including an empty string, since `captured_at` is optional - parses as `-1`
+("unknown"); callers must treat that as "no rate available", never as `0`.
+"""
+
+
+def _is_digit(c: str) -> bool:
+    return c >= "0" and c <= "9"
+
+
+def _all_digits(s: str) -> bool:
+    if len(s) == 0:
+        return False
+    i: int = 0
+    while i < len(s):
+        if not _is_digit(s[i]):
+            return False
+        i += 1
+    return True
+
+
+def _days_from_civil(y: int, m: int, d: int) -> int:
+    """Days since 1970-01-01 for a Gregorian calendar date, valid for `y >= 1970` (the only
+    range this module needs - TMPROF snapshots are captured in the present, never before the
+    Unix epoch). The arithmetic is the well-known day-counting identity usually called
+    `days_from_civil` (Howard Hinnant's public-domain date algorithms page); only the formula is
+    reused here, reimplemented from scratch in Tigr, no code copied."""
+    y2: int = y
+    mm: int = m
+    if mm <= 2:
+        y2 -= 1
+    era: int = y2 // 400
+    yoe: int = y2 - era * 400
+    doy: int = 0
+    if mm > 2:
+        doy = (153 * (mm - 3) + 2) // 5 + d - 1
+    else:
+        doy = (153 * (mm + 9) + 2) // 5 + d - 1
+    doe: int = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
+def parse_captured_epoch_seconds(text: str) -> int:
+    """`-1` when `text` is empty or not one of the two recognized shapes; otherwise the number
+    of seconds since the Unix epoch (UTC)."""
+    if text == "":
+        return -1
+    if _all_digits(text):
+        return int(text)
+    if len(text) != 20:
+        return -1
+    if (
+        text[4] != "-" or text[7] != "-" or text[10] != "T"
+        or text[13] != ":" or text[16] != ":" or text[19] != "Z"
+    ):
+        return -1
+    y_s: str = text[0:4]
+    mo_s: str = text[5:7]
+    d_s: str = text[8:10]
+    h_s: str = text[11:13]
+    mi_s: str = text[14:16]
+    s_s: str = text[17:19]
+    if (
+        not _all_digits(y_s) or not _all_digits(mo_s) or not _all_digits(d_s)
+        or not _all_digits(h_s) or not _all_digits(mi_s) or not _all_digits(s_s)
+    ):
+        return -1
+    y: int = int(y_s)
+    mo: int = int(mo_s)
+    d: int = int(d_s)
+    h: int = int(h_s)
+    mi: int = int(mi_s)
+    s: int = int(s_s)
+    if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or s > 60:
+        return -1
+    if y < 1970:
+        return -1
+    days: int = _days_from_civil(y, mo, d)
+    return days * 86400 + h * 3600 + mi * 60 + s
