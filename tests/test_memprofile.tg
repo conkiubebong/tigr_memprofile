@@ -1,0 +1,127 @@
+# Known-answer tests for tigr_memprofile. Run from the repository root:
+#   daomai run --path . tests/test_memprofile.tg
+import fs
+import sys
+import memprofile as mp
+from memprofile import Site, Snapshot, SnapshotResult, SiteDelta
+
+
+class T:
+    passed: int
+    failed: int
+
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed = 0
+
+    def check(self, name: str, cond: bool) -> None:
+        if cond:
+            self.passed += 1
+        else:
+            self.failed += 1
+            print("FAIL " + name)
+
+    def eq_int(self, name: str, got: int, want: int) -> None:
+        if got == want:
+            self.passed += 1
+        else:
+            self.failed += 1
+            print("FAIL " + name + " got=" + str(got) + " want=" + str(want))
+
+    def eq_str(self, name: str, got: str, want: str) -> None:
+        if got == want:
+            self.passed += 1
+        else:
+            self.failed += 1
+            print("FAIL " + name + " got=[" + got + "] want=[" + want + "]")
+
+
+t: T = T()
+
+
+def fake_snapshot(program: str, rows: list[list[int]], labels: list[str]) -> Snapshot:
+    """Build a fake snapshot in memory: each row is [site_id, allocs, frees, bytes, bytes_freed].
+    Stands in for a real exporter until the compiler side can write TMPROF files."""
+    s: Snapshot = Snapshot()
+    s.program = program
+    i: int = 0
+    while i < len(rows):
+        r: list[int] = rows[i]
+        s.sites.append(Site(r[0], labels[i], r[1], r[2], r[3], r[4]))
+        i += 1
+    return s
+
+
+# --- round-trip: format_text then parse_text gives back the same sites ------
+before: Snapshot = fake_snapshot(
+    "fake_app.tg",
+    [[1, 10, 10, 1000, 1000], [2, 5, 0, 500, 0], [3, 2, 2, 200, 200]],
+    ["app_frame(): list(...)", "cache_put(): Node(...)", "once(): {}"],
+)
+text1: str = mp.format_text(before)
+t.check("format starts with header", text1.startswith("TMPROF 1\n"))
+parsed1: SnapshotResult = mp.parse_text(text1)
+t.check("round-trip parses ok", parsed1.ok)
+t.eq_int("round-trip no errors", len(parsed1.errors), 0)
+t.eq_int("round-trip site count", len(parsed1.snapshot.sites), 3)
+t.eq_str("round-trip label survives", parsed1.snapshot.sites[1].label, "cache_put(): Node(...)")
+t.eq_int("round-trip bytes survives", parsed1.snapshot.sites[1].bytes, 500)
+
+# --- file round-trip ----------------------------------------------------
+fixture_path: str = "tests/_tmp_roundtrip.tmprof"
+mp.write_file(fixture_path, before)
+reread: SnapshotResult = mp.read_file(fixture_path)
+t.check("file round-trip parses ok", reread.ok)
+t.eq_int("file round-trip site count", len(reread.snapshot.sites), 3)
+if fs.exists(fixture_path):
+    fs.remove(fixture_path)
+
+# --- malformed input is reported, not a crash ----------------------------
+bad: SnapshotResult = mp.parse_text("TMPROF 1\nSITE 1 not-a-number 0 0 0\nSITE 2 1 1 10 10 ok\n")
+t.check("malformed snapshot still ok (partial)", bad.ok)
+t.eq_int("malformed snapshot keeps the good row", len(bad.snapshot.sites), 1)
+t.check("malformed snapshot reports an error", len(bad.errors) > 0)
+
+no_header: SnapshotResult = mp.parse_text("not a tmprof file\n")
+t.check("missing header is rejected", not no_header.ok)
+
+# --- live bytes / counts -------------------------------------------------
+t.eq_int("site_live_bytes", mp.site_live_bytes(before.sites[1]), 500)
+t.eq_int("site_live_count", mp.site_live_count(before.sites[0]), 0)
+
+# --- diff: site 1 flat, site 2 grew, site 3 shrank, site 4 is new --------
+after: Snapshot = fake_snapshot(
+    "fake_app.tg",
+    [[1, 10, 10, 1000, 1000], [2, 50, 0, 5000, 0], [3, 2, 2, 200, 200], [4, 3, 0, 300, 0]],
+    ["app_frame(): list(...)", "cache_put(): Node(...)", "once(): {}", "new_site(): Buffer(...)"],
+)
+deltas: list[SiteDelta] = mp.diff(before, after)
+t.eq_int("diff covers every site id", len(deltas), 4)
+
+suspects: list[SiteDelta] = mp.leak_suspects(deltas)
+t.eq_int("one leak suspect excluding new sites' growth direction", len(suspects), 2)
+t.eq_int("worst suspect is site 2 (biggest growth)", suspects[0].site_id, 2)
+t.eq_int("worst suspect delta_bytes", mp.delta_bytes(suspects[0]), 4500)
+
+ranked: list[SiteDelta] = mp.rank_by_growth(deltas)
+t.eq_int("ranked[0] is the biggest grower", ranked[0].site_id, 2)
+t.check("ranked is actually sorted descending", mp.delta_bytes(ranked[0]) >= mp.delta_bytes(ranked[1]))
+
+new_rows: list[SiteDelta] = []
+i2: int = 0
+while i2 < len(deltas):
+    if deltas[i2].is_new:
+        new_rows.append(deltas[i2])
+    i2 += 1
+t.eq_int("exactly one new site detected", len(new_rows), 1)
+t.eq_int("new site id is 4", new_rows[0].site_id, 4)
+
+# --- report rendering -----------------------------------------------------
+report: str = mp.render_report(ranked, 10)
+t.check("report mentions the worst site's label", report.find("cache_put") >= 0)
+summary: str = mp.render_summary(deltas)
+t.check("summary mentions site count", summary.startswith("4 site(s):"))
+
+print(str(t.passed) + " passed, " + str(t.failed) + " failed")
+if t.failed > 0:
+    sys.exit(1)

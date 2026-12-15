@@ -1,6 +1,13 @@
 # tigr_memprofile
 
-Analysis CLI and allocation-record file format for diagnosing memory/resource leaks in Tigr programs (UMDH-like); reads debug-profile allocation-record files exported by Tigr debug builds and groups/diffs them by callstack site
+The TMPROF allocation-record snapshot format, and a before/after diff and text report for
+diagnosing memory/resource leaks in any Tigr program (UMDH-like), grouped by call site.
+
+This is a library: it parses, compares and displays TMPROF snapshot files. It does not read
+process memory, does not instrument an allocator, and is not a standalone application — the
+[tigr-resource-inspector](https://github.com/conkiubebong/tigr_resource_inspector) CLI is built
+on top of it. Any Tigr program that writes a TMPROF file, by whatever mechanism, can be
+diagnosed with either one.
 
 ## Install
 
@@ -13,3 +20,24 @@ daomai install tigr_memprofile
 ```python
 import memprofile
 ```
+
+## Quick start
+
+```tigr
+from memprofile import Snapshot, Site, write_file, read_file, diff, leak_suspects, render_report
+
+# Until a real exporter exists, build a snapshot by hand (see docs/file-format.md):
+before = Snapshot()
+before.sites.append(Site(1, "app_frame(): list(...)", 100, 100, 10000, 10000))
+write_file("before.tmprof", before)
+
+after = Snapshot()
+after.sites.append(Site(1, "app_frame(): list(...)", 500, 100, 50000, 10000))
+write_file("after.tmprof", after)
+
+deltas = diff(read_file("before.tmprof").snapshot, read_file("after.tmprof").snapshot)
+print(render_report(leak_suspects(deltas), 20))
+```
+
+See [memprofile/docs/README.md](memprofile/docs/README.md) for the full guide: the file format
+spec and the diff/report API.

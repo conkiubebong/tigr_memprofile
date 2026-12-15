@@ -1,0 +1,73 @@
+"""Render a ranked site-delta list as a text report, the display half of the UMDH-style
+workflow. Pure text formatting: no filesystem or process access."""
+
+from ._diff import SiteDelta, delta_bytes, delta_count
+
+
+def _pad_left(text: str, width: int) -> str:
+    out: str = text
+    while len(out) < width:
+        out = " " + out
+    return out
+
+
+def _truncate(text: str, width: int) -> str:
+    if len(text) <= width:
+        return text
+    if width <= 3:
+        return text[0:width]
+    return text[0:width - 3] + "..."
+
+
+def render_report(deltas: list[SiteDelta], top: int) -> str:
+    """A fixed-width table, biggest `delta_bytes` first, limited to `top` rows (0 or negative
+    means no limit). Columns: site id, delta bytes, delta count, live bytes after, label."""
+    lines: list[str] = []
+    header: str = (
+        _pad_left("site", 6) + "  " + _pad_left("delta_bytes", 12) + "  " + _pad_left("delta_count", 11)
+        + "  " + _pad_left("live_bytes", 11) + "  " + "label"
+    )
+    lines.append(header)
+    lines.append("-" * len(header))
+    limit: int = len(deltas)
+    if top > 0 and top < limit:
+        limit = top
+    i: int = 0
+    while i < limit:
+        d: SiteDelta = deltas[i]
+        tag: str = ""
+        if d.is_new:
+            tag = " (new)"
+        row: str = (
+            _pad_left(str(d.site_id), 6) + "  " + _pad_left(str(delta_bytes(d)), 12) + "  "
+            + _pad_left(str(delta_count(d)), 11) + "  " + _pad_left(str(d.after_live_bytes), 11)
+            + "  " + _truncate(d.label, 60) + tag
+        )
+        lines.append(row)
+        i += 1
+    if limit < len(deltas):
+        lines.append("... " + str(len(deltas) - limit) + " more site(s) not shown")
+    return "\n".join(lines) + "\n"
+
+
+def render_summary(deltas: list[SiteDelta]) -> str:
+    """One line: how many sites grew, shrank or stayed flat, and the total byte delta."""
+    grown: int = 0
+    shrank: int = 0
+    flat: int = 0
+    total: int = 0
+    i: int = 0
+    while i < len(deltas):
+        db: int = delta_bytes(deltas[i])
+        total += db
+        if db > 0:
+            grown += 1
+        elif db < 0:
+            shrank += 1
+        else:
+            flat += 1
+        i += 1
+    return (
+        str(len(deltas)) + " site(s): " + str(grown) + " grew, " + str(shrank) + " shrank, "
+        + str(flat) + " unchanged, net " + str(total) + " byte(s)"
+    )

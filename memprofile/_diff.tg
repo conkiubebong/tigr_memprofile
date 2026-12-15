@@ -1,0 +1,125 @@
+"""Diff two TMPROF snapshots by call site: the UMDH-style before/after comparison."""
+
+from ._record import Site, site_live_bytes, site_live_count
+from ._file import Snapshot
+
+
+class SiteDelta:
+    site_id: int
+    label: str
+    before_live_bytes: int
+    after_live_bytes: int
+    before_live_count: int
+    after_live_count: int
+    is_new: bool
+    """True when the site has no row in the `before` snapshot (it started allocating after the
+    first snapshot was taken)."""
+
+    def __init__(self, site_id: int, label: str) -> None:
+        self.site_id = site_id
+        self.label = label
+        self.before_live_bytes = 0
+        self.after_live_bytes = 0
+        self.before_live_count = 0
+        self.after_live_count = 0
+        self.is_new = False
+
+
+def delta_bytes(d: SiteDelta) -> int:
+    """Bytes that became live at this site between the two snapshots (negative: it freed more
+    than it allocated)."""
+    return d.after_live_bytes - d.before_live_bytes
+
+
+def delta_count(d: SiteDelta) -> int:
+    """Outstanding-allocation-count change at this site between the two snapshots."""
+    return d.after_live_count - d.before_live_count
+
+
+def _find(sites: list[Site], site_id: int) -> int:
+    i: int = 0
+    while i < len(sites):
+        if sites[i].site_id == site_id:
+            return i
+        i += 1
+    return -1
+
+
+def diff(before: Snapshot, after: Snapshot) -> list[SiteDelta]:
+    """One `SiteDelta` per call site that appears in either snapshot, in no particular order
+    (see `rank_by_growth` and `memprofile.render_report` for a sorted view)."""
+    out: list[SiteDelta] = []
+    seen: list[int] = []
+    i: int = 0
+    while i < len(before.sites):
+        b: Site = before.sites[i]
+        i += 1
+        d: SiteDelta = SiteDelta(b.site_id, b.label)
+        d.before_live_bytes = site_live_bytes(b)
+        d.before_live_count = site_live_count(b)
+        j: int = _find(after.sites, b.site_id)
+        if j >= 0:
+            a: Site = after.sites[j]
+            d.after_live_bytes = site_live_bytes(a)
+            d.after_live_count = site_live_count(a)
+            if a.label != "":
+                d.label = a.label
+        out.append(d)
+        seen.append(b.site_id)
+    k: int = 0
+    while k < len(after.sites):
+        a2: Site = after.sites[k]
+        k += 1
+        if _find_int(seen, a2.site_id) >= 0:
+            continue
+        d2: SiteDelta = SiteDelta(a2.site_id, a2.label)
+        d2.after_live_bytes = site_live_bytes(a2)
+        d2.after_live_count = site_live_count(a2)
+        d2.is_new = True
+        out.append(d2)
+    return out
+
+
+def _find_int(values: list[int], want: int) -> int:
+    i: int = 0
+    while i < len(values):
+        if values[i] == want:
+            return i
+        i += 1
+    return -1
+
+
+def rank_by_growth(deltas: list[SiteDelta]) -> list[SiteDelta]:
+    """`deltas` sorted by `delta_bytes` descending (biggest leak suspect first); ties keep their
+    original relative order (stable insertion sort — snapshot site counts are small, at most a
+    few thousand rows, so O(n^2) is not a concern)."""
+    out: list[SiteDelta] = []
+    i: int = 0
+    while i < len(deltas):
+        out.append(deltas[i])
+        i += 1
+    # Stable insertion sort, descending by delta_bytes: shift larger-index items right one
+    # slot at a time instead of calling a list-insert primitive.
+    j: int = 1
+    while j < len(out):
+        item: SiteDelta = out[j]
+        key: int = delta_bytes(item)
+        k: int = j
+        while k > 0 and delta_bytes(out[k - 1]) < key:
+            out[k] = out[k - 1]
+            k -= 1
+        out[k] = item
+        j += 1
+    return out
+
+
+def leak_suspects(deltas: list[SiteDelta]) -> list[SiteDelta]:
+    """Only the sites whose live bytes grew (`delta_bytes > 0`), ranked worst first. Usually what
+    you want for "what is leaking" instead of the full site list."""
+    grown: list[SiteDelta] = []
+    i: int = 0
+    while i < len(deltas):
+        if delta_bytes(deltas[i]) > 0:
+            grown.append(deltas[i])
+        i += 1
+    return rank_by_growth(grown)

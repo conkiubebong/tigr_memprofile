@@ -1,0 +1,178 @@
+"""The TMPROF allocation-record snapshot format: parsing and writing.
+
+See `docs/file-format.md` for the full spec. Summary:
+
+    TMPROF 1
+    # program: my_app.tg
+    # captured: 2026-12-15T10:00:00Z
+    SITE <site_id> <allocs> <frees> <bytes> <bytes_freed> <label>
+    SITE <site_id> <allocs> <frees> <bytes> <bytes_freed> <label>
+    ...
+
+One `SITE` line per call site. `<label>` is the remainder of the line (may
+contain spaces, may be empty) and is free-form text describing the call site
+(a source location, a function name, a hand-assigned name — whatever the
+exporter chooses to put there; this module does not interpret it). Any line
+whose first character is `#` is a comment; blank lines are ignored. Any
+exporter that writes this format works with this module, whether it fills the
+numeric fields from live `.bss` counters or from something else entirely.
+"""
+
+import fs
+
+from ._record import Site
+
+FORMAT_VERSION: int = 1
+
+
+class Snapshot:
+    program: str
+    captured_at: str
+    sites: list[Site]
+
+    def __init__(self) -> None:
+        self.program = ""
+        self.captured_at = ""
+        self.sites = []
+
+
+class SnapshotResult:
+    """`ok` is False when the text was not a valid TMPROF snapshot; `errors` then explains why.
+    A result can be `ok` with a non-empty `errors` list: individual malformed `SITE` lines are
+    skipped and reported, the rest of the snapshot is still usable."""
+
+    ok: bool
+    snapshot: Snapshot
+    errors: list[str]
+
+    def __init__(self) -> None:
+        self.ok = False
+        self.snapshot = Snapshot()
+        self.errors = []
+
+
+def _is_decimal(token: str) -> bool:
+    """True when `token` is an optional leading '-' followed by at least one ASCII digit.
+    `int()` traps the whole program on a malformed string instead of raising a catchable
+    exception, so every digit is checked by hand before calling it."""
+    if len(token) == 0:
+        return False
+    i: int = 0
+    if token[0] == "-":
+        i = 1
+        if len(token) == 1:
+            return False
+    while i < len(token):
+        c: str = token[i]
+        if c < "0" or c > "9":
+            return False
+        i += 1
+    return True
+
+
+def _parse_int(token: str, errors: list[str], what: str) -> int:
+    if not _is_decimal(token):
+        errors.append("not a number (" + what + "): " + token)
+        return 0
+    return int(token)
+
+
+def parse_text(text: str) -> SnapshotResult:
+    """Parse a TMPROF snapshot from its text. Does not touch the filesystem; use `read_file` for
+    that. Lines are split on "\\n"; a trailing "\\r" (CRLF files) is stripped from each line."""
+    result: SnapshotResult = SnapshotResult()
+    lines: list[str] = text.split("\n")
+    if len(lines) == 0:
+        result.errors.append("empty input")
+        return result
+    header: str = lines[0]
+    if len(header) > 0 and header[len(header) - 1] == "\r":
+        header = header[0:len(header) - 1]
+    header_parts: list[str] = header.split(" ")
+    if len(header_parts) != 2 or header_parts[0] != "TMPROF":
+        result.errors.append("missing TMPROF header on the first line")
+        return result
+    version: int = _parse_int(header_parts[1], result.errors, "format version")
+    if version != FORMAT_VERSION:
+        result.errors.append("unsupported format version: " + header_parts[1])
+        return result
+
+    snapshot: Snapshot = Snapshot()
+    line_no: int = 1
+    i: int = 1
+    while i < len(lines):
+        line: str = lines[i]
+        i += 1
+        line_no += 1
+        if len(line) > 0 and line[len(line) - 1] == "\r":
+            line = line[0:len(line) - 1]
+        if len(line) == 0:
+            continue
+        if line[0] == "#":
+            _parse_meta_comment(line, snapshot)
+            continue
+        parts: list[str] = line.split(" ")
+        if len(parts) < 6 or parts[0] != "SITE":
+            result.errors.append("line " + str(line_no) + ": not a SITE line: " + line)
+            continue
+        before: int = len(result.errors)
+        site_id: int = _parse_int(parts[1], result.errors, "site_id")
+        allocs: int = _parse_int(parts[2], result.errors, "allocs")
+        frees: int = _parse_int(parts[3], result.errors, "frees")
+        bytes_count: int = _parse_int(parts[4], result.errors, "bytes")
+        bytes_freed: int = _parse_int(parts[5], result.errors, "bytes_freed")
+        if len(result.errors) != before:
+            continue
+        label: str = ""
+        if len(parts) > 6:
+            label = " ".join(parts[6:len(parts)])
+        snapshot.sites.append(Site(site_id, label, allocs, frees, bytes_count, bytes_freed))
+    result.ok = True
+    result.snapshot = snapshot
+    return result
+
+
+def _parse_meta_comment(line: str, snapshot: Snapshot) -> None:
+    body: str = line[1:len(line)]
+    while len(body) > 0 and body[0] == " ":
+        body = body[1:len(body)]
+    colon: int = body.find(": ")
+    if colon < 0:
+        return
+    key: str = body[0:colon]
+    value: str = body[colon + 2:len(body)]
+    if key == "program":
+        snapshot.program = value
+    elif key == "captured":
+        snapshot.captured_at = value
+
+
+def format_text(snapshot: Snapshot) -> str:
+    """Render a snapshot back to TMPROF text. `read_file`/`parse_text` of this output round-trips
+    every field except comment lines this module does not recognize."""
+    out: list[str] = []
+    out.append("TMPROF " + str(FORMAT_VERSION))
+    if snapshot.program != "":
+        out.append("# program: " + snapshot.program)
+    if snapshot.captured_at != "":
+        out.append("# captured: " + snapshot.captured_at)
+    i: int = 0
+    while i < len(snapshot.sites):
+        s: Site = snapshot.sites[i]
+        row: str = "SITE " + str(s.site_id) + " " + str(s.allocs) + " " + str(s.frees) + " " + str(s.bytes) + " " + str(s.bytes_freed)
+        if s.label != "":
+            row = row + " " + s.label
+        out.append(row)
+        i += 1
+    return "\n".join(out) + "\n"
+
+
+def read_file(path: str) -> SnapshotResult:
+    """Read and parse a TMPROF snapshot file."""
+    return parse_text(fs.read_text(path))
+
+
+def write_file(path: str, snapshot: Snapshot) -> None:
+    """Write a snapshot to a TMPROF file (used by tests and by anything generating fixtures;
+    production exporters are the compiler/runtime side, not this module)."""
+    fs.write_text(path, format_text(snapshot))

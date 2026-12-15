@@ -1,1 +1,13 @@
-# memprofile: public re-exports for tigr_memprofile
+"""memprofile: the TMPROF allocation-record snapshot format, and a before/after diff and report
+for diagnosing memory/resource leaks in any Tigr program (UMDH-like), grouped by call site.
+
+This module only reads, compares and displays snapshot files; it does not read process memory
+or instrument an allocator. Any Tigr program that writes a TMPROF file — by whatever mechanism —
+can be diagnosed with it. See `docs/README.md` for the full guide and `docs/file-format.md` for
+the file format spec.
+"""
+
+from ._record import Site, site_live_count, site_live_bytes
+from ._file import FORMAT_VERSION, Snapshot, SnapshotResult, parse_text, format_text, read_file, write_file
+from ._diff import SiteDelta, delta_bytes, delta_count, diff, rank_by_growth, leak_suspects
+from ._report import render_report, render_summary

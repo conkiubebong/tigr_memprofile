@@ -1,0 +1,38 @@
+"""One call-site row of a Tigr allocation-record snapshot.
+
+A snapshot groups every tracked allocation by `site_id` (see
+`docs/file-format.md`). Each `Site` is one row: how many allocations and frees
+happened at that site, and how many bytes they moved, since the profiled
+program started (or since the previous snapshot, if the exporter resets
+counters on write — the format does not require either policy, see
+`docs/file-format.md`).
+"""
+
+
+class Site:
+    site_id: int
+    label: str
+    allocs: int
+    frees: int
+    bytes: int
+    bytes_freed: int
+
+    def __init__(self, site_id: int, label: str, allocs: int, frees: int, bytes_count: int, bytes_freed: int) -> None:
+        self.site_id = site_id
+        self.label = label
+        self.allocs = allocs
+        self.frees = frees
+        self.bytes = bytes_count
+        self.bytes_freed = bytes_freed
+
+
+def site_live_count(s: Site) -> int:
+    """Outstanding (not yet freed) allocation count at this site. Negative means the snapshot
+    is inconsistent (more frees recorded than allocs)."""
+    return s.allocs - s.frees
+
+
+def site_live_bytes(s: Site) -> int:
+    """Outstanding (not yet freed) bytes at this site. Negative means the snapshot is
+    inconsistent (more bytes freed than allocated)."""
+    return s.bytes - s.bytes_freed
