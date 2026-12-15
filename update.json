@@ -1,6 +1,10 @@
 {
   "name": "tigr_memprofile",
   "description": "TMPROF allocation-record snapshot format plus before/after diff and report, for diagnosing memory/resource leaks in Tigr programs (UMDH-like), grouped by call site. Library only; see tigr_resource_inspector for the CLI.",
+  "summary": "TMPROF allocation snapshot format with before/after diff and text report to find leaks by call site; a library only.",
+  "domain": "testing-dev",
+  "use_when": "Parse and compare TMPROF snapshots to diagnose leaks; it does not instrument memory, so see tigr_resource_inspector for the CLI.",
+  "keywords": ["memory profile", "leak", "tmprof", "allocation", "snapshot", "diff", "umdh", "heap"],
   "latest": "",
   "versions": {},
   "imports": [
