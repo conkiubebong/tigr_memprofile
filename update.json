@@ -1,0 +1,10 @@
+{
+  "name": "tigr_memprofile",
+  "description": "Analysis CLI and allocation-record file format for diagnosing memory/resource leaks in Tigr programs (UMDH-like); reads debug-profile allocation-record files exported by Tigr debug builds and groups/diffs them by callstack site",
+  "latest": "",
+  "versions": {},
+  "imports": [
+    "memprofile"
+  ],
+  "verified_targets": []
+}
