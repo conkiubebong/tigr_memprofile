@@ -41,3 +41,13 @@ print(render_report(leak_suspects(deltas), 20))
 
 See [memprofile/docs/README.md](memprofile/docs/README.md) for the full guide: the file format
 spec and the diff/report API.
+
+## Capabilities
+
+- `Snapshot`/`Site` and `read_file`/`write_file`: TMPROF snapshots.
+- `diff`, `rank_by_growth`, `leak_suspects`: before/after leak analysis.
+- `render_report` and JSON report helpers: deterministic diagnostics output.
+
+Runtime: DaoMai/Tigr on Windows x64; standard `fs` and `sys` only. This module
+does not inspect live process memory or instrument allocations; it consumes
+caller-produced TMPROF files.
