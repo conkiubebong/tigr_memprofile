@@ -168,7 +168,13 @@ def format_text(snapshot: Snapshot) -> str:
 
 
 def read_file(path: str) -> SnapshotResult:
-    """Read and parse a TMPROF snapshot file."""
+    """Read and parse a TMPROF snapshot file. A missing file is reported through `ok = False`
+    (`fs.read_text` traps the whole program on a missing path instead of raising a catchable
+    exception, so existence is checked first)."""
+    result: SnapshotResult = SnapshotResult()
+    if not fs.exists(path):
+        result.errors.append("file not found: " + path)
+        return result
     return parse_text(fs.read_text(path))
 
 
