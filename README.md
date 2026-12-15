@@ -5,7 +5,7 @@ diagnosing memory/resource leaks in any Tigr program (UMDH-like), grouped by cal
 
 This is a library: it parses, compares and displays TMPROF snapshot files. It does not read
 process memory, does not instrument an allocator, and is not a standalone application — the
-[tigr-resource-inspector](https://github.com/conkiubebong/tigr_resource_inspector) CLI is built
+[tigr_resource_inspector](https://github.com/conkiubebong/tigr_resource_inspector) CLI is built
 on top of it. Any Tigr program that writes a TMPROF file, by whatever mechanism, can be
 diagnosed with either one.
 

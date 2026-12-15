@@ -79,4 +79,4 @@ write_file("before.tmprof", s)
 
 Any future exporter — whatever mechanism it uses to learn `site_id`, `allocs`, `frees`,
 `bytes`, `bytes_freed` for each call site — only needs to write this text shape for
-`memprofile` (and the `tigr-resource-inspector` CLI built on it) to read it.
+`memprofile` (and the `tigr_resource_inspector` CLI built on it) to read it.
